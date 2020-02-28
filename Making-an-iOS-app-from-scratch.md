@@ -110,8 +110,6 @@ $ xcrun simctl install booted HelloWorld.app/
 
 It worked.  Well, it installed.
 
-![](./screen1_firsthelloworld.png)
-
 When I tap the app, it starts then immediately closes *just like* the `hello.c` program did on my laptop.  I can only assume that the program ran correctly and printed `Hello, World!` into the universe.
 
 Success!
@@ -221,7 +219,7 @@ Would you look at that!  `Hello, World!` in the logs below and the Simulator sho
 
 # Level I don't want to write Objective-C
 
-You might notice that `hello2.nim` isn't using any Nim at all.  And I'd rather write Nim than Objective-C.  This version shows how Nim can be mixed in.  See the `configureLogger` and `emitLog` procs:
+You might notice that the code above is actually all Objective-C wrapped in a Nim `{.emit.}` block.  I'd rather write Nim than Objective-C.  This version shows how Nim can be mixed in.  See the `configureLogger` and `emitLog` procs:
 
 ```nim
 const appBundleIdentifier {.strdefine, exportc.}: string = ""
@@ -398,21 +396,24 @@ But this is flakey in some ways I don't understand and some ways I do&mdash;for 
 
 # Level Loop if you can't beat 'em
 
-It would be nice to ditch threads and piggy-back off the iOS loop:
+It would be nice to ditch threads and piggy-back off the iOS loop.  I've considered:
 
-Still working on this...
+- Attaching a `CFRunLoopSourceRef` to the iOS main thread RunLoop.  See [this](https://developer.apple.com/documentation/corefoundation/1543356-cfrunloopaddsource?language=objc)
+- Turning off the main `NSRunLoop` and running it myself (see the example [near the bottom of this page](https://developer.apple.com/documentation/foundation/nsrunloop/1412430-run?language=objc))
+
+After trying and trying to work with the `NSRunLoop`, instead I've just made better use of threads *and* the garbage collector is still on.
+
+This app changes colors every 2 seconds and when you click it.  It also opens a TCP server on port 12345 that will repeat back whatever line it receives.
 
 ```nim
 import net
-import os
 import asyncnet
 import asyncdispatch
-import strformat
 import strutils
 
-import darwin/objc/runtime
-
-
+#-----------------------------------------
+# Asynchronous echo TCP server
+#-----------------------------------------
 proc processClient(client: AsyncSocket) {.async.} =
   while true:
     let line = await client.recvLine()
@@ -433,10 +434,26 @@ proc echoServer() {.async.} =
     {.emit: """NSLog(@"NIM: got client");""" .}
     asyncCheck processClient(client)
 
-proc nimThreadMain() {.exportc.} =
+#-----------------------------------------
+# Nim thread where runForever runs
+#-----------------------------------------
+proc nimLoop() {.exportc.} =
+  {.emit: """NSLog(@"NIM: nimLoop");""".}
+  setupForeignThreadGc()
   asyncCheck echoServer()
   runForever()
 
+proc startNimLoop():Thread[void] =
+  {.emit: """NSLog(@"NIM: startNimLoop");""".}
+  setupForeignThreadGc()
+  createThread(result, nimLoop)
+
+
+
+#-----------------------------------------
+# All the Objective C code
+#-----------------------------------------
+proc startIOSLoop():cint {.importc.}
 
 {.passL: "-framework Foundation".}
 {.passL: "-framework UIKit" .}
@@ -464,42 +481,66 @@ proc nimThreadMain() {.exportc.} =
     self.window.rootViewController = [[NimController alloc] init];
     self.window.backgroundColor = [UIColor blueColor];
     [self.window makeKeyAndVisible];
+
+    double interval = 2.0f;
+    dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+    if (timer)
+    {
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, interval * NSEC_PER_SEC), interval * NSEC_PER_SEC, (1ull * NSEC_PER_SEC) / 10);
+        dispatch_source_set_event_handler(timer, ^{
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if ([self.window.backgroundColor isEqual:[UIColor greenColor]]) {
+              self.window.backgroundColor = [UIColor blueColor];
+            } else {
+              self.window.backgroundColor = [UIColor greenColor];
+            }
+          });
+        });
+        dispatch_resume(timer);
+    }
+
     return YES;
+}
+- (void) touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event
+{
+    [super touchesBegan:touches withEvent:event];
+    self.window.backgroundColor = [UIColor blackColor];
 }
 @end
 
 @implementation NimController
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-}
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
-    ^ {
-        nimThreadMain();
-    });
-}
 @end
 
-N_CDECL(void, NimMain)(void);
-int main(int argc, char * argv[]) {
-    @autoreleasepool {
-        NimMain();
-        return UIApplicationMain(argc, argv, nil, NSStringFromClass([NimDelegate class]));
-    }
+int startIOSLoop() {
+  @autoreleasepool {
+    return UIApplicationMain(0, nil, nil, NSStringFromClass([NimDelegate class]));
+  }
 }
 """ .}
 
+
+#-----------------------------------------
+# Nim starts the app rather than the app
+#-----------------------------------------
+if isMainModule:
+  discard startNimLoop()
+  discard startIOSLoop()
+
 ```
 
 ```
-$ nim objc --os:macosx --cpu:amd64 --out:HelloWorld.app/helloworld --noMain --passL:-mios-simulator-version-min=13.2 --passL:-isysroot --passL:/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator13.2.sdk --passC:-mios-simulator-version-min=13.2 --passC:-isysroot --passC:/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator13.2.sdk --threads:on --tlsEmulation:off hello5.nim
-$ xcrun simctl terminate booted com.example.helloworld
-$ xcrun simctl install booted HelloWorld.app/
+$ xcrun simctl terminate booted com.example.helloworld 
+$ nim objc --os:macosx --cpu:amd64 --out:HelloWorld.app/helloworld --passL:-mios-simulator-version-min=13.2 --passL:-isysroot --passL:/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator13.2.sdk --passC:-mios-simulator-version-min=13.2 --passC:-isysroot --passC:/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator13.2.sdk --threads:on --tlsEmulation:off hello5.nim 
+$ xcrun simctl install booted HelloWorld.app/ 
 $ xcrun simctl launch booted com.example.helloworld
 $ echo hello | nc 127.0.0.1 12345
 hello
 ```
+
+# Conclusion
+
+As you can see, we have supercomputers in our pockets, and they're just as easy to program as our desktop computers :/
 
 
 
