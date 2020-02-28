@@ -110,6 +110,8 @@ $ xcrun simctl install booted HelloWorld.app/
 
 It worked.  Well, it installed.
 
+![](./screen1_firsthelloworld.png)
+
 When I tap the app, it starts then immediately closes *just like* the `hello.c` program did on my laptop.  I can only assume that the program ran correctly and printed `Hello, World!` into the universe.
 
 Success!
@@ -405,11 +407,19 @@ After trying and trying to work with the `NSRunLoop`, instead I've just made bet
 
 This app changes colors every 2 seconds and when you click it.  It also opens a TCP server on port 12345 that will repeat back whatever line it receives.
 
+Also, I split the Objective-C into its own file (named `hello5.m`):
+
 ```nim
+# hello5.nim
 import net
 import asyncnet
 import asyncdispatch
 import strutils
+
+{.passL: "-framework Foundation".}
+{.passL: "-framework UIKit" .}
+{.passL: "-framework WebKit" .}
+{.compile: "hello5.m".}
 
 #-----------------------------------------
 # Asynchronous echo TCP server
@@ -426,25 +436,20 @@ proc echoServer() {.async.} =
   server.setSockOpt(OptReuseAddr, true)
   server.bindAddr(Port(12345), "127.0.0.1")
   server.listen()
-
-  {.emit: """NSLog(@"NIM: echoServer listening");""" .}
   
   while true:
     let client = await server.accept()
-    {.emit: """NSLog(@"NIM: got client");""" .}
     asyncCheck processClient(client)
 
 #-----------------------------------------
 # Nim thread where runForever runs
 #-----------------------------------------
 proc nimLoop() {.exportc.} =
-  {.emit: """NSLog(@"NIM: nimLoop");""".}
   setupForeignThreadGc()
   asyncCheck echoServer()
   runForever()
 
 proc startNimLoop():Thread[void] =
-  {.emit: """NSLog(@"NIM: startNimLoop");""".}
   setupForeignThreadGc()
   createThread(result, nimLoop)
 
@@ -455,18 +460,21 @@ proc startNimLoop():Thread[void] =
 #-----------------------------------------
 proc startIOSLoop():cint {.importc.}
 
-{.passL: "-framework Foundation".}
-{.passL: "-framework UIKit" .}
-{.passL: "-framework WebKit" .}
+#-----------------------------------------
+# Nim starts the app rather than the app
+#-----------------------------------------
+if isMainModule:
+  discard startNimLoop()
+  discard startIOSLoop()
 
+```
 
-{.emit: """
+```objc
+// hello5.m
 #include <UIKit/UIKit.h>
 #include <WebKit/WebKit.h>
 #include <CoreFoundation/CoreFoundation.h>
-""".}
 
-{.emit: """
 @interface NimController : UIViewController <WKNavigationDelegate, WKScriptMessageHandler>
 @end
 
@@ -517,15 +525,6 @@ int startIOSLoop() {
     return UIApplicationMain(0, nil, nil, NSStringFromClass([NimDelegate class]));
   }
 }
-""" .}
-
-
-#-----------------------------------------
-# Nim starts the app rather than the app
-#-----------------------------------------
-if isMainModule:
-  discard startNimLoop()
-  discard startIOSLoop()
 
 ```
 
@@ -540,9 +539,7 @@ hello
 
 # Conclusion
 
-As you can see, we have supercomputers in our pockets, and they're just as easy to program as our desktop computers :/
-
-
+As you can see, we have supercomputers in our pockets, and they're kind of a pain to program (when compared to our desktop computers).  That's why I'm working to make it less hard with [Wiish](https://github.com/iffy/wiish).
 
 
 
